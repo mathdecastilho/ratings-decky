@@ -7,6 +7,7 @@ import {
 import { routerHook } from '@decky/api'
 import { ReactElement } from 'react'
 import RatingBadges from '../components/RatingBadges'
+import { setLibraryName } from '../ratings/steamApi'
 
 // The library app route provides the appid in the URL: /library/app/:appid
 // We patch the render tree to inject our badge into the game detail page.
@@ -34,6 +35,8 @@ export default function patchLibraryApp() {
         const overview = findInReactTree(ret, (x: any) => x?.props?.overview)?.props?.overview
         const rawAppId = overview?.appid
         const appId = rawAppId && /^\d+$/.test(String(rawAppId)) ? String(rawAppId) : null
+        // Delisted games have no store data: the ratings then use the library's name
+        if (appId) setLibraryName(appId, overview?.display_name)
 
         if (alreadyInjected) {
           // Update the existing badge's appId prop in-place

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { clearCache } from '../src/cache'
-import { clearSteamGameNameCache } from '../src/ratings/steamApi'
+import { clearSteamGameNameCache, setLibraryName } from '../src/ratings/steamApi'
 
 vi.mock('@decky/api', () => ({
   fetchNoCors: vi.fn(),
@@ -154,5 +154,168 @@ describe('fetchOpencriticRating', () => {
     ocCalls.forEach((args: any[]) => {
       expect(args[1]?.headers?.Authorization).toMatch(/^Bearer /)
     })
+  })
+
+  it('matches names that differ only in punctuation and trademark symbols', async () => {
+    mockFetch.mockResolvedValueOnce(makeResponse({ '524220': { data: { name: 'NieR:Automata™' } } }))
+    mockFetch.mockResolvedValueOnce(makeResponse([{ id: 4321, name: 'Nier: Automata', dist: 0, relation: 'game' }]))
+    mockFetch.mockResolvedValueOnce(makeResponse({ topCriticScore: 87.6, url: '/game/4321/nier-automata' }))
+
+    const result = await fetchOpencriticRating('524220')
+    expect(result.score).toBe(88)
+    expect(mockFetch.mock.calls[1][0]).toBe(
+      'https://api.opencritic.com/api/meta/search?criteria=NieR%3AAutomata'
+    )
+  })
+
+  it('retries without the edition suffix when the full name has no match', async () => {
+    mockFetch.mockResolvedValueOnce(makeResponse({ '814380': { data: { name: 'Sekiro™: Shadows Die Twice - GOTY Edition' } } }))
+    mockFetch.mockResolvedValueOnce(makeResponse([{ id: 1, name: 'Sekiro: Shadows Die Twice', dist: 0.4, relation: 'game' }]))
+    mockFetch.mockResolvedValueOnce(makeResponse([{ id: 7000, name: 'Sekiro: Shadows Die Twice', dist: 0, relation: 'game' }]))
+    mockFetch.mockResolvedValueOnce(makeResponse({ topCriticScore: 90, url: '/game/7000/sekiro' }))
+
+    const result = await fetchOpencriticRating('814380')
+    expect(result.score).toBe(90)
+    expect(mockFetch.mock.calls[2][0]).toBe(
+      'https://api.opencritic.com/api/meta/search?criteria=Sekiro%3A%20Shadows%20Die%20Twice'
+    )
+  })
+
+  it('picks the remake entry matching the Steam release year (Resident Evil 4)', async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeResponse({ '2050650': { data: { name: 'Resident Evil 4', release_date: { date: '23 Mar, 2023' } } } })
+    )
+    mockFetch.mockResolvedValueOnce(makeResponse([
+      { id: 3227, name: 'Resident Evil 4', dist: 0, relation: 'game' },
+      { id: 12198, name: 'Resident Evil 4 VR', dist: 0.16, relation: 'game' },
+      { id: 14200, name: 'Resident Evil 4 (2023)', dist: 0.24, relation: 'game' },
+    ]))
+    mockFetch.mockResolvedValueOnce(makeResponse({ topCriticScore: 92.4, url: '/game/14200/resident-evil-4-2023' }))
+
+    const result = await fetchOpencriticRating('2050650')
+    expect(result.score).toBe(92)
+    expect(mockFetch.mock.calls[2][0]).toBe('https://api.opencritic.com/api/game/14200')
+  })
+
+  it('finds the Pixel Remaster when the plain-title entry is years older than the Steam release (FINAL FANTASY VI)', async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeResponse({ '1173820': { data: { name: 'FINAL FANTASY VI', release_date: { date: '23 Feb, 2022' } } } })
+    )
+    // Plain search: OpenCritic does not list the Pixel Remaster here
+    mockFetch.mockResolvedValueOnce(makeResponse([
+      { id: 100, name: 'Final Fantasy VI', dist: 0, relation: 'game' },
+      { id: 101, name: 'Final Fantasy VII', dist: 0.17, relation: 'game' },
+    ]))
+    mockFetch.mockResolvedValueOnce(makeResponse({ firstReleaseDate: '2015-12-16T00:00:00.000Z', topCriticScore: -1, url: '/game/100/ff6' }))
+    // "<name> Remaster" search
+    mockFetch.mockResolvedValueOnce(makeResponse([
+      { id: 200, name: 'Final Fantasy VI Pixel Remaster', dist: 0, relation: 'game' },
+      { id: 201, name: 'Final Fantasy V Pixel Remaster', dist: 0.09, relation: 'game' },
+    ]))
+    mockFetch.mockResolvedValueOnce(makeResponse({
+      firstReleaseDate: '2022-02-23T00:00:00.000Z', topCriticScore: 86.2,
+      url: 'https://opencritic.com/game/200/final-fantasy-vi-pixel-remaster',
+    }))
+
+    const result = await fetchOpencriticRating('1173820')
+    expect(result.score).toBe(86)
+    expect(result.url).toBe('https://opencritic.com/game/200/final-fantasy-vi-pixel-remaster')
+    expect(mockFetch.mock.calls[3][0]).toBe(
+      'https://api.opencritic.com/api/meta/search?criteria=FINAL%20FANTASY%20VI%20Remaster'
+    )
+  })
+
+  it('keeps the plain-title entry when no re-release matches the Steam year (later PC port)', async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeResponse({ '39150': { data: { name: 'FINAL FANTASY VIII', release_date: { date: '5 Dec, 2013' } } } })
+    )
+    mockFetch.mockResolvedValueOnce(makeResponse([{ id: 300, name: 'Final Fantasy VIII', dist: 0, relation: 'game' }]))
+    mockFetch.mockResolvedValueOnce(makeResponse({ firstReleaseDate: '1999-02-11T00:00:00.000Z', topCriticScore: 90, url: '/game/300/ff8' }))
+    mockFetch.mockResolvedValueOnce(makeResponse([{ id: 301, name: 'Final Fantasy VIII Remastered', dist: 0, relation: 'game' }]))
+    mockFetch.mockResolvedValueOnce(makeResponse({ firstReleaseDate: '2019-09-03T00:00:00.000Z', topCriticScore: 81, url: '/game/301/ff8r' }))
+
+    const result = await fetchOpencriticRating('39150')
+    expect(result.score).toBe(90)
+  })
+
+  it('makes no extra requests when the years line up', async () => {
+    mockFetch.mockResolvedValueOnce(makeResponse({ '50': { data: { name: 'Hades', release_date: { date: '17 Sep, 2020' } } } }))
+    mockFetch.mockResolvedValueOnce(makeResponse([{ id: 5, name: 'Hades', dist: 0, relation: 'game' }]))
+    mockFetch.mockResolvedValueOnce(makeResponse({ firstReleaseDate: '2020-09-17T00:00:00.000Z', topCriticScore: 93, url: '/game/5/hades' }))
+
+    const result = await fetchOpencriticRating('50')
+    expect(result.score).toBe(93)
+    expect(mockFetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('accepts a one-letter slip in the OpenCritic title when the year matches (Eiyuden Chronicle)', async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeResponse({ '1658280': { data: { name: 'Eiyuden Chronicle: Hundred Heroes', release_date: { date: '23 Apr, 2024' } } } })
+    )
+    mockFetch.mockResolvedValueOnce(makeResponse([
+      { id: 16605, name: 'Eiyuden Chronicles: Hundred Heroes', dist: 0.06, relation: 'game' },
+      { id: 13113, name: 'Eiyuden Chronicle: Rising', dist: 0.54, relation: 'game' },
+    ]))
+    mockFetch.mockResolvedValueOnce(makeResponse({
+      firstReleaseDate: '2024-04-23T00:00:00.000Z', topCriticScore: 78.4,
+      url: 'https://opencritic.com/game/16605/eiyuden-chronicles-hundred-heroes',
+    }))
+
+    const result = await fetchOpencriticRating('1658280')
+    expect(result.score).toBe(78)
+    // details reused from the year check
+    expect(mockFetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('matches a title with its series name dropped when the year matches (Zero Time Dilemma)', async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeResponse({ '311240': { data: { name: 'Zero Escape: Zero Time Dilemma', release_date: { date: '28 Jun, 2016' } } } })
+    )
+    mockFetch.mockResolvedValueOnce(makeResponse([{ id: 2700, name: 'Zero Time Dilemma', dist: 0.3, relation: 'game' }]))
+    mockFetch.mockResolvedValueOnce(makeResponse({ firstReleaseDate: '2016-06-28T00:00:00.000Z', topCriticScore: 83, url: 'https://opencritic.com/game/2700/zero-time-dilemma' }))
+    const result = await fetchOpencriticRating('311240')
+    expect(result.score).toBe(83)
+    expect(mockFetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not take a dropped-series match from a different year', async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeResponse({ '1': { data: { name: 'Series Name: Some Long Title', release_date: { date: '1 Jan, 2024' } } } })
+    )
+    mockFetch.mockResolvedValueOnce(makeResponse([{ id: 5, name: 'Some Long Title', dist: 0.3, relation: 'game' }]))
+    mockFetch.mockResolvedValueOnce(makeResponse({ firstReleaseDate: '2015-01-01T00:00:00.000Z', topCriticScore: 70 }))
+    const result = await fetchOpencriticRating('1')
+    expect(result.score).toBeNull()
+    expect(result.error).toBe('Not found on OpenCritic')
+  })
+
+  it('rejects a near-match title from a different year', async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeResponse({ '700': { data: { name: 'Dark Soul', release_date: { date: '1 Jan, 2024' } } } })
+    )
+    mockFetch.mockResolvedValueOnce(makeResponse([{ id: 1, name: 'Dark Souls', dist: 0.1, relation: 'game' }]))
+    mockFetch.mockResolvedValueOnce(makeResponse({ firstReleaseDate: '2011-10-04T00:00:00.000Z', topCriticScore: 89 }))
+
+    const result = await fetchOpencriticRating('700')
+    expect(result.score).toBeNull()
+    expect(result.error).toBe('Not found on OpenCritic')
+  })
+
+  it('does not try near matches without a Steam release year', async () => {
+    mockFetch.mockResolvedValueOnce(makeResponse({ '701': { data: { name: 'Dark Soul' } } }))
+    mockFetch.mockResolvedValueOnce(makeResponse([{ id: 1, name: 'Dark Souls', dist: 0.1, relation: 'game' }]))
+
+    const result = await fetchOpencriticRating('701')
+    expect(result.error).toBe('Not found on OpenCritic')
+    expect(mockFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('searches by the library name when the game has no store page (delisted)', async () => {
+    setLibraryName('368420', 'Mirage: Arcane Warfare')
+    mockFetch.mockResolvedValueOnce(makeResponse({ '368420': { success: false } }))
+    mockFetch.mockResolvedValueOnce(makeResponse([{ id: 4000, name: 'Mirage: Arcane Warfare', dist: 0, relation: 'game' }]))
+    mockFetch.mockResolvedValueOnce(makeResponse({ firstReleaseDate: '2017-05-23T00:00:00.000Z', topCriticScore: 74, url: 'https://opencritic.com/game/4000/mirage' }))
+    const result = await fetchOpencriticRating('368420')
+    expect(result.score).toBe(74)
   })
 })

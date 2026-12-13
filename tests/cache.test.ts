@@ -54,10 +54,14 @@ describe('getCached', () => {
 
   it('returns the rating when the cache entry is exactly under 1 hour old', async () => {
     const rating = { score: 60, label: '60%', url: 'https://steamdb.info/app/3/', error: null }
+    // Pin the clock before writing: otherwise a millisecond passing between
+    // setCache and setSystemTime makes the entry exactly 1 hour old (flaky).
+    const now = Date.now()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(now)
     await setCache('3', 'steamdb', rating)
 
-    vi.useFakeTimers()
-    vi.setSystemTime(Date.now() + 60 * 60 * 1000 - 1)
+    vi.setSystemTime(now + 60 * 60 * 1000 - 1)
 
     const result = await getCached('3', 'steamdb')
     expect(result).toEqual(rating)

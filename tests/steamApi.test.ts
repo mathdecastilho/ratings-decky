@@ -5,7 +5,7 @@ vi.mock('@decky/api', () => ({
 }))
 
 import { fetchNoCors } from '@decky/api'
-import { fetchSteamGameName, clearSteamGameNameCache } from '../src/ratings/steamApi'
+import { fetchSteamGameName, fetchSteamGameInfo, parseReleaseYear, setLibraryName, clearSteamGameNameCache } from '../src/ratings/steamApi'
 
 const mockFetch = fetchNoCors as ReturnType<typeof vi.fn>
 
@@ -41,11 +41,18 @@ describe('fetchSteamGameName', () => {
     expect(name).toBeNull()
   })
 
-  it('uses the correct Steam appdetails URL with filters=basic', async () => {
+  it('retries after a failed request instead of caching the failure', async () => {
+    mockFetch.mockRejectedValueOnce(new Error('429'))
+    expect(await fetchSteamGameName('222')).toBeNull()
+    mockFetch.mockResolvedValueOnce(makeResponse({ '222': { data: { name: 'Retry Game' } } }))
+    expect(await fetchSteamGameName('222')).toBe('Retry Game')
+  })
+
+  it('uses the correct Steam appdetails URL with filters=basic,release_date', async () => {
     mockFetch.mockResolvedValueOnce(makeResponse({ '440': { data: { name: 'Team Fortress 2' } } }))
     await fetchSteamGameName('440')
     expect(mockFetch).toHaveBeenCalledWith(
-      'https://store.steampowered.com/api/appdetails?appids=440&filters=basic',
+      'https://store.steampowered.com/api/appdetails?appids=440&filters=basic,release_date',
       { method: 'GET' }
     )
   })
@@ -60,8 +67,8 @@ describe('fetchSteamGameName', () => {
     expect(second).toBe(first)
   })
 
-  it('caches a null result and does not retry on subsequent calls', async () => {
-    mockFetch.mockRejectedValueOnce(new Error('Timeout'))
+  it('caches a not-found result and does not retry on subsequent calls', async () => {
+    mockFetch.mockResolvedValueOnce(makeResponse({ '222': { success: false } }))
     await fetchSteamGameName('222')
     await fetchSteamGameName('222')
     expect(mockFetch).toHaveBeenCalledTimes(1)
@@ -102,5 +109,52 @@ describe('clearSteamGameNameCache', () => {
     clearSteamGameNameCache()
     await fetchSteamGameName('570')
     expect(mockFetch).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('parseReleaseYear', () => {
+  it.each([
+    ['23 Mar, 2023', 2023],
+    ['Mar 23, 2023', 2023],
+    ['Q1 2024', 2024],
+    ['2019', 2019],
+    ['Coming soon', null],
+    [undefined, null],
+  ])('parses %s', (date, year) => {
+    expect(parseReleaseYear(date)).toBe(year)
+  })
+})
+
+describe('fetchSteamGameInfo', () => {
+  it('returns the name and release year', async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeResponse({ '2050650': { data: { name: 'Resident Evil 4', release_date: { date: '23 Mar, 2023' } } } })
+    )
+    expect(await fetchSteamGameInfo('2050650')).toEqual({ name: 'Resident Evil 4', year: 2023 })
+  })
+})
+
+describe('library name fallback (delisted games)', () => {
+  it('uses the library name when the store has no data for the app', async () => {
+    setLibraryName('368420', 'Mirage: Arcane Warfare')
+    mockFetch.mockResolvedValueOnce(makeResponse({ '368420': { success: false } }))
+    expect(await fetchSteamGameInfo('368420')).toEqual({ name: 'Mirage: Arcane Warfare', year: null })
+  })
+
+  it('prefers the store name and year when the store has data', async () => {
+    setLibraryName('570', 'Library Name')
+    mockFetch.mockResolvedValueOnce(makeResponse({ '570': { data: { name: 'Dota 2', release_date: { date: '9 Jul, 2013' } } } }))
+    expect(await fetchSteamGameInfo('570')).toEqual({ name: 'Dota 2', year: 2013 })
+  })
+
+  it('does not fall back when the store request failed', async () => {
+    setLibraryName('9930', 'Test Drive Unlimited 2')
+    mockFetch.mockRejectedValueOnce(new Error('429'))
+    expect(await fetchSteamGameInfo('9930')).toBeNull()
+  })
+
+  it('returns null with no store data and no library name', async () => {
+    mockFetch.mockResolvedValueOnce(makeResponse({ '1': { success: false } }))
+    expect(await fetchSteamGameInfo('1')).toBeNull()
   })
 })

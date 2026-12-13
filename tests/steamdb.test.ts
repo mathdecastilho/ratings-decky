@@ -7,12 +7,18 @@ vi.mock('@decky/api', () => ({
 }))
 
 import { fetchNoCors } from '@decky/api'
-import { fetchSteamdbRating } from '../src/ratings/steamdb'
+import { fetchSteamdbRating, steamdbScore } from '../src/ratings/steamdb'
 
 const mockFetch = fetchNoCors as ReturnType<typeof vi.fn>
 
 function makeResponse(data: unknown) {
   return { json: () => Promise.resolve(data) }
+}
+
+function makeReviews(review_count: number, percent_positive: number) {
+  return makeResponse({
+    response: { store_items: [{ reviews: { summary_filtered: { review_count, percent_positive } } }] },
+  })
 }
 
 beforeEach(async () => {
@@ -25,9 +31,7 @@ beforeEach(async () => {
 describe('fetchSteamdbRating', () => {
   it('returns a calculated score for a game with reviews', async () => {
     mockFetch.mockResolvedValueOnce(
-      makeResponse({
-        query_summary: { total_reviews: 1000, total_positive: 870 },
-      })
+      makeReviews(1000, 87)
     )
     const result = await fetchSteamdbRating('123')
     expect(result.error).toBeNull()
@@ -43,28 +47,24 @@ describe('fetchSteamdbRating', () => {
     // avg = 0.87
     // rating = 0.87 - (0.87 - 0.5) * 2^(-log10(1001)) ≈ 0.87 - 0.37 * 2^(-3.0004...) ≈ 0.87 - 0.046 ≈ 0.824
     mockFetch.mockResolvedValueOnce(
-      makeResponse({
-        query_summary: { total_reviews: 1000, total_positive: 870 },
-      })
+      makeReviews(1000, 87)
     )
     const result = await fetchSteamdbRating('777')
-    const avg = 870 / 1000
+    const avg = 87 / 100
     const expected = Math.trunc((avg - (avg - 0.5) * Math.pow(2, -Math.log10(1001))) * 100)
     expect(result.score).toBe(expected)
   })
 
   it('returns score null and label "-" when total_reviews is 0', async () => {
     mockFetch.mockResolvedValueOnce(
-      makeResponse({
-        query_summary: { total_reviews: 0, total_positive: 0 },
-      })
+      makeReviews(0, 0)
     )
     const result = await fetchSteamdbRating('124')
     expect(result.score).toBeNull()
     expect(result.label).toBe('-')
   })
 
-  it('returns score null when query_summary is missing', async () => {
+  it('returns score null when the app has no review summary', async () => {
     mockFetch.mockResolvedValueOnce(makeResponse({}))
     const result = await fetchSteamdbRating('125')
     expect(result.score).toBeNull()
@@ -81,9 +81,7 @@ describe('fetchSteamdbRating', () => {
 
   it('returns a cached result on the second call', async () => {
     mockFetch.mockResolvedValueOnce(
-      makeResponse({
-        query_summary: { total_reviews: 500, total_positive: 400 },
-      })
+      makeReviews(500, 80)
     )
     const first = await fetchSteamdbRating('200')
     const second = await fetchSteamdbRating('200')
@@ -91,14 +89,29 @@ describe('fetchSteamdbRating', () => {
     expect(second).toEqual(first)
   })
 
-  it('constructs the correct Steam Reviews API URL', async () => {
+  it('queries the store-browse API for the given appId', async () => {
     mockFetch.mockResolvedValueOnce(
-      makeResponse({ query_summary: { total_reviews: 100, total_positive: 80 } })
+      makeReviews(100, 80)
     )
     await fetchSteamdbRating('555')
     expect(mockFetch).toHaveBeenCalledWith(
-      expect.stringContaining('/appreviews/555'),
+      expect.stringContaining('IStoreBrowseService/GetItems/v1?input_json='),
       expect.any(Object)
     )
+  })
+
+  it('sends the appId and asks for reviews', async () => {
+    mockFetch.mockResolvedValueOnce(makeReviews(100, 80))
+    await fetchSteamdbRating('555')
+    const input = JSON.parse(decodeURIComponent(mockFetch.mock.calls[0][0].split('input_json=')[1]))
+    expect(input.ids).toEqual([{ appid: 555 }])
+    expect(input.data_request.include_reviews).toBe(true)
+  })
+
+  it('matches the SteamDB formula for a known game (Hades: 288978 reviews, 97%)', async () => {
+    mockFetch.mockResolvedValueOnce(makeReviews(288978, 97))
+    const result = await fetchSteamdbRating('1145360')
+    expect(result.score).toBe(steamdbScore(288978, 0.97))
+    expect(result.label).toBe('95%')
   })
 })
